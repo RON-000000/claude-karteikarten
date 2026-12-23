@@ -1,0 +1,13 @@
+{
+  "name": "karteikarten",
+  "version": "0.1.0",
+  "description": "Während Claude arbeitet, hält eine Krabbe dir Karten zu dem hoch, was gerade gebaut wird: mit Quiz, Fehlersuche, Muschelpaaren, Krabbenlauf und einer Sandburg, die mit dem Gelernten wächst",
+  "author": { "name": "RON-000000" },
+  "license": "MIT",
+  "types": "./types/index.d.ts",
+  "userConfig": {
+    "hinweis": { "type": "string", "title": "Hinweis beim Warten", "description": "an: Arbeitet Claude länger als 30 Sekunden, bietet eine Zeile über dem Eingabefeld die Karten an. aus: nur noch mit /karteikarten", "default": "an", "options": ["an", "aus"] },
+    "bewegung": { "type": "string", "title": "Bewegung", "description": "aus: die Krabbe steht still. Der Krabbenlauf bewegt sich trotzdem, sobald du ihn startest", "default": "an", "options": ["an", "aus"] },
+    "lieblingskrabbe": { "type": "string", "title": "Lieblingskrabbe", "description": "Nur für diese Mod: Code aus dem Krabben-Studio. Leer: die Lieblingskrabbe aller Mods, sonst eine mit Strohhut", "default": "" }
+  }
+}

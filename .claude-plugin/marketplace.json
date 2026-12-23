@@ -1,0 +1,8 @@
+{
+  "name": "claude-karteikarten",
+  "description": "Karteikarten: lernen und spielen, während Claude arbeitet",
+  "owner": { "name": "RON-000000" },
+  "plugins": [
+    { "name": "karteikarten", "source": "./", "description": "Eine Krabbe hält dir Karten zu dem hoch, was Claude gerade baut" }
+  ]
+}
