@@ -9,6 +9,8 @@ export const LEARNED = 2
 export const MAX_CARDS = 60
 export const MAX_BUGS = 20
 export const PAIRS = 4
+/** So many removed cards are remembered. */
+export const MAX_GONE = 60
 export const EMPTY: Deck = { cards: [], bugs: [] }
 
 /** Numbers that look random but follow from the seed, so a round can be drawn again. */
@@ -32,15 +34,31 @@ export function shuffle<T>(list: readonly T[], seed: number): T[] {
 
 type Rested = { id: string; box: number; due: number; isLearned: boolean }
 
+/** A right answer counts nothing yet; a wrong one always does. */
+export const isResting = (card: Rested, now: number): boolean => now < card.due && card.box > 0
+
 /** The card after an answer. A right one before its time changes nothing: it proves too little. */
 export function answered<T extends Rested>(card: T, isRight: boolean, now: number): T {
   if (!isRight) return { ...card, box: 0, due: now + (RESTS[0] as number) }
-  if (now < card.due && card.box > 0) return card
+  if (isResting(card, now)) return card
   const box = Math.min(card.box + 1, RESTS.length - 1)
   return { ...card, box, due: now + (RESTS[box] as number), isLearned: card.isLearned || box >= LEARNED }
 }
 
 export const dueCount = (list: readonly Rested[], now: number): number => list.filter(c => c.due <= now).length
+
+/** Until the first of them counts again; 0 where one does already. */
+export const restOf = (list: readonly Rested[], now: number): number => (list.length ? Math.min(...list.map(c => (isResting(c, now) ? c.due - now : 0))) : 0)
+
+/** A span as it follows "in": "3 Minuten", "einem Tag". */
+export function inTime(ms: number): string {
+  const minutes = Math.max(1, Math.ceil(ms / MIN))
+  if (minutes < 60) return minutes === 1 ? 'einer Minute' : `${minutes} Minuten`
+  const hours = Math.ceil(minutes / 60)
+  if (hours < 24) return hours === 1 ? 'einer Stunde' : `${hours} Stunden`
+  const days = Math.round(hours / 24)
+  return days === 1 ? 'einem Tag' : `${days} Tagen`
+}
 
 /** The one that waits longest, never the same twice in a row where there is another. */
 export function nextOf<T extends Rested>(list: readonly T[], now: number, last = ''): T | undefined {
@@ -103,14 +121,41 @@ function trim<T extends Rested>(list: readonly T[], max: number): T[] {
   return list.filter(c => !gone.has(c.id))
 }
 
-/** The deck with new cards; a term or a snippet that is there already stays as it is. */
-export function merge(deck: Deck, fresh: Deck): Deck {
+/** Both decks in one; a term or a snippet that is there already stays as it is. */
+function both(deck: Deck, fresh: Deck): Deck {
   const terms = new Set(deck.cards.map(c => bare(c.term)))
   const codes = new Set(deck.bugs.map(b => bare(b.lines.join('\n'))))
   const cards = fresh.cards.filter(c => !terms.has(bare(c.term)) && terms.add(bare(c.term)))
   const bugs = fresh.bugs.filter(b => !codes.has(bare(b.lines.join('\n'))))
-  return { cards: trim([...deck.cards, ...cards], MAX_CARDS), bugs: trim([...deck.bugs, ...bugs], MAX_BUGS) }
+  return { cards: [...deck.cards, ...cards], bugs: [...deck.bugs, ...bugs] }
 }
+
+/** The deck with new cards. */
+export function merge(deck: Deck, fresh: Deck): Deck {
+  const all = both(deck, fresh)
+  return { cards: trim(all.cards, MAX_CARDS), bugs: trim(all.bugs, MAX_BUGS) }
+}
+
+/** The ones that got furthest, in their order: a move of old decks must not cost what was learned. */
+function furthest<T extends Rested>(list: readonly T[], max: number): T[] {
+  const kept = new Set([...list].sort((a, b) => b.box - a.box).slice(0, max).map(c => c.id))
+  return list.filter(c => kept.has(c.id))
+}
+
+/** Two decks of one project as one: of a card in both, the progress that got further stays. */
+export function join(deck: Deck, other: Deck): Deck {
+  const further = <T extends Rested>(list: readonly T[], others: readonly T[], nameOf: (c: T) => string) => list.map(c => {
+    const twin = others.find(o => nameOf(o) === nameOf(c))
+    return twin && twin.box > c.box ? { ...c, box: twin.box, due: twin.due, isLearned: c.isLearned || twin.isLearned } : c
+  })
+  const all = both({ cards: further(deck.cards, other.cards, markOf), bugs: further(deck.bugs, other.bugs, markOf) }, other)
+  return { cards: furthest(all.cards, MAX_CARDS), bugs: furthest(all.bugs, MAX_BUGS) }
+}
+
+/** How a removed card is remembered: its term, or the start of its code. */
+export const markOf = (item: Card | Bug): string => ('term' in item ? bare(item.term) : bare(item.lines.join(' ')).slice(0, 120))
+export const goneFrom = (v: unknown): string[] => listOf(v).filter((m): m is string => typeof m === 'string')
+export const without = (deck: Deck, gone: readonly string[]): Deck => ({ cards: deck.cards.filter(c => !gone.includes(markOf(c))), bugs: deck.bugs.filter(b => !gone.includes(markOf(b))) })
 
 /** What the store holds, checked: an older or broken entry counts as empty. */
 export function deckFrom(v: unknown): Deck {

@@ -1,6 +1,6 @@
 {
   "name": "karteikarten",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Während Claude arbeitet, hält eine Krabbe dir Karten zu dem hoch, was gerade gebaut wird: mit Quiz, Fehlersuche, Muschelpaaren, Krabbenlauf und einer Sandburg, die mit dem Gelernten wächst",
   "author": { "name": "RON-000000" },
   "license": "MIT",

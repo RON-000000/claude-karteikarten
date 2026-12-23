@@ -10,7 +10,13 @@ const SECRETS = [
   /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}/,
   /-----BEGIN [A-Z ]*KEY/,
   /:\/\/[^\s/:@]+:[^\s/@]+@/,
-  /\b(?:passwor[td]|password|passphrase|token|api[-_]?key|secret|kennwort)["']?\s*[=:]\s*["'«„`]?[^\s"'`;,]{8,}/i,
+  /(?<![A-Za-z])(?:passwor[td]|passphrase|token|api[-_]?key|secret|kennwort)["']?\s*[=:]\s*["'«„`]?[^\s"'`;,]{8,}/i,
+  // Inside a longer name (dbPasswort, Datenbankpasswort) only what looks like a value, or half of all code would count.
+  /(?:passwor[td]|passphrase|token|api[-_]?key|secret|kennwort)["']?\s*[=:]\s*(?:["'«„`]|(?=[^\s"'`;,]*\d))[^\s"'`;,]{8,}/i,
+  // With an ending: FTP_PASSWORT_PROD.
+  /(?:passwor[td]|passphrase|kennwort)(?:[-_][A-Za-z0-9]+)+["']?\s*[=:]\s*(?:["'«„`]|(?=[^\s"'`;,]*\d))[^\s"'`;,]{8,}/i,
+  // In a sentence: "Das Passwort ist ...", "Passwort ...".
+  /(?:passwor[td]|kennwort|\bpw)(?:\s*:\s*|\s+(?:(?:ist|lautet|heisst|is)\s*:?\s+)?)["'«„]?(?=\S*\d)(?=\S*[A-Za-z])\S{8,}/i,
 ]
 export const hasSecret = (text: string): boolean => SECRETS.some(re => re.test(text))
 /** Files whose words never go into a card. */
@@ -79,14 +85,14 @@ const SCHEMA = shape({
 export type Made = { deck: Deck; note?: undefined } | { deck?: undefined; note: string }
 
 /** One request to Haiku, only ever from a press on the button. */
-export async function makeCards($: EngineInterface, known: readonly string[]): Promise<Made> {
+export async function makeCards($: EngineInterface, known: readonly string[], gone: readonly string[] = []): Promise<Made> {
   const rows = await $.session.messages({ last: 120 }).catch(() => [])
   const raw = digestOf(rows as unknown as Row[])
   if (raw.length < 200) return { note: 'In dieser Sitzung ist noch zu wenig passiert. Lass Claude zuerst etwas bauen.' }
   // Claude Code knows more kinds of keys than this file. If it cannot look, nothing is sent.
   const digest = await $.session.redact(raw).catch(() => undefined)
   if (digest === undefined) return { note: 'Die Sitzung liess sich nicht auf Schlüssel prüfen. Es wurde nichts gesendet.' }
-  const prompt = `${known.length ? `Already on cards, do not repeat: ${known.slice(-40).join(', ')}\n\n` : ''}SESSION\n${digest}`
+  const prompt = `${known.length ? `Already on cards, do not repeat: ${known.slice(-40).join(', ')}\n\n` : ''}${gone.length ? `Removed by the person, do not make again: ${gone.join(' | ')}\n\n` : ''}SESSION\n${digest}`
   const said = await $.model.complete({ model: 'haiku', system: SYSTEM, prompt, schema: SCHEMA, maxTokens: 6000, timeoutMs: 90_000 }).catch(() => undefined)
   if (!said?.isAnswered) return { note: 'Haiku hat nicht geantwortet. Versuch es später nochmals.' }
   const deck = deckIn(said.text, await $.clock.now())

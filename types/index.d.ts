@@ -9,20 +9,26 @@ export type Round =
   | { kind: 'karten'; id: string; isTurned: boolean }
   | { kind: 'quiz'; id: string; answers: string[]; picked: number }
   | { kind: 'fehler'; id: string; picked: number[] }
+  /** Every card rests; `last` is the one just answered. */
+  | { kind: 'ruhe'; last: string }
   | { kind: 'paare'; shells: Shell[]; open: number[]; found: string[]; tries: number }
 export type Desk = {
   root: string
   view: View
   deck: Deck
   round: Round | null
-  /** Set the moment Claude is done or needs the person; only a press lifts it. */
-  pause: '' | 'fertig' | 'wartet'
+  /** Set the moment Claude is done or needs the person, 'arbeitet' once it goes on; only a press lifts it. */
+  pause: '' | 'fertig' | 'wartet' | 'arbeitet'
   stones: number
   best: number
   /** The stone just earned, to say so once. */
   isNewStone: boolean
   isMaking: boolean
   note: string
+  /** Practice goes on though every card rests. Absent in a desk kept by an older version, as `gone` is. */
+  isExtra?: boolean
+  /** The card just removed and where it was, until the next step. */
+  gone?: { item: Card | Bug; at: number } | null
 }
 
 declare module 'claude-code' {

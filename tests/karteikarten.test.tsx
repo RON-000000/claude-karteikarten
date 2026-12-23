@@ -1,9 +1,10 @@
 import { expect, mock, test } from 'claude-code/testing'
 
-import { answered, deckFrom, deckIn, dueCount, merge, nextOf, shellsOf, shuffle } from '../hooks/cards'
+import { answered, deckFrom, deckIn, dueCount, inTime, join, merge, nextOf, shellsOf, shuffle } from '../hooks/cards'
 import { castleArt, castleOf, castleRows, WHOLE } from '../hooks/castle'
 import { figure } from '../hooks/figure'
 import { digestOf, hasSecret, isPrivate } from '../hooks/make'
+import { LOUD } from '../hooks/order'
 import { begin, halt, HIGH, hop, paint, runsOf, scoreOf, step } from '../hooks/run'
 
 const NOW = 1_000_000
@@ -16,9 +17,9 @@ const SESSION = [
   { role: 'assistant', text: 'Ich lege eine Komponente mit einem Zustand an, der den Suchtext hält. '.repeat(3), toolUses: [{ tool_use_id: 'a', tool: 'Edit', input: { file_path: '/p/src/liste.tsx', new_string: 'const [q, setQ] = useState("")' } }, { tool_use_id: 'b', tool: 'Write', input: { file_path: '/p/.env', content: 'WERT=nichtzeigen' } }] },
 ]
 
-type Opts = { reply?: string | null; store?: Record<string, unknown>; messages?: object[]; canRedact?: boolean; placed?: boolean; busyStore?: number }
+type Opts = { reply?: string | null; store?: Record<string, unknown>; messages?: object[]; canRedact?: boolean; placed?: boolean; busyStore?: number; root?: string; box?: string; isFull?: boolean }
 function host(on: any, o: Opts = {}) {
-  const log = { asked: [] as any[], toasts: [] as string[], closed: 0, opened: 0 }
+  const log = { asked: [] as any[], toasts: [] as string[], closed: 0, opened: 0, box: o.box ?? '', filled: [] as any[], rows: [] as any[], isLoud: false }
   const kept = new Map<string, { value: unknown; version: number }>(Object.entries(o.store ?? {}).map(([k, value]) => [k, { value, version: 1 }]))
   let busy = o.busyStore ?? 0
   const clock = mock.clock(on, { now: NOW })
@@ -31,8 +32,21 @@ function host(on: any, o: Opts = {}) {
     kept.set(e.key, { value: JSON.parse(JSON.stringify(e.value)), version: version + 1 })
     return { value: { isSet: true, version: version + 1 } }
   })
+  on('store.delete', (_: any, e: any) => {
+    const version = kept.get(e.key)?.version ?? 0
+    if (e.ifVersion !== undefined && e.ifVersion !== version) return { value: { isDeleted: false, version } }
+    return { value: { isDeleted: kept.delete(e.key), version } }
+  })
+  on('store.keys', () => ({ value: [...kept.keys()] }))
+  on('prompt.read', () => ({ value: { text: log.box, cursor: 0 } }))
+  on('prompt.fill', (_: any, e: any) => {
+    if (o.isFull) return { isFilled: false }
+    log.filled.push(e)
+    log.box = e.mode === 'append' ? log.box + e.text : e.text
+    return { isFilled: true }
+  })
   on('fs.exists', () => ({ value: false }))
-  on('session.root', () => ({ value: '/p' }))
+  on('session.root', () => ({ value: o.root ?? '/p' }))
   on('session.messages', () => ({ value: o.messages ?? SESSION }))
   on('session.redact', (_: any, e: any) => { if (o.canRedact === false) throw new Error('nein'); return { value: String(e.text ?? e) } })
   on('session.start', (_: any, e: any) => ({ cwd: e.cwd }))
@@ -44,8 +58,9 @@ function host(on: any, o: Opts = {}) {
   on('ui.toast', (_: any, e: any) => { log.toasts.push(String(e.text)); return { value: undefined } })
   on('ui.open', () => { log.opened += 1; return { value: { isPlaced: o.placed !== false } } })
   on('ui.close', () => { log.closed += 1; return { value: undefined } })
-  on('ui.render', ($: any, e: any) => { const { Text } = $.ui.resolve(e); return <Text>engine</Text> })
-  return { log, clock, kept }
+  on('ui.render', { component: 'AbovePromptList' }, (_: any, e: any, next: any) => { log.rows = e.props.rows; return next(e) })
+  on('ui.render', ($: any, e: any) => { const { Box, Text } = $.ui.resolve(e); return log.isLoud ? <Box key={LOUD}><Text>laut</Text></Box> : <Text>engine</Text> })
+  return { log, clock, kept, block: (times: number) => { busy = times } }
 }
 const PANE = (surface: string) => ({ plugin: 'karteikarten', component: 'Pane', requestId: 'karteikarten', surface, viewport: { columns: 60, rows: 40 }, props: { title: 'x', isFocused: false, bodyColumns: 60, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} } }) as any
 const ROW = (surface: string) => ({ plugin: 'karteikarten', component: 'AbovePrompt', surface, props: { hasSurvey: false, isCollapsed: false, isWorking: true, maxRows: 20, bodyColumns: 90 } }) as any
@@ -322,4 +337,266 @@ test('without a side pane the command says how it stands', async ($, on) => {
   host(on, { placed: false, store: deckOf() })
   await start($)
   expect(await run($)).toMatchObject({ text: 'Hier gibt es keine Seitenleiste. 4 Karten, 0 Steine in der Sandburg.' })
+})
+
+const pane = async ($: any, on: any, o: Opts = {}, surface = 'desktop') => {
+  const h = host(on, o)
+  await start($)
+  await run($)
+  return { h, ui: await ($.ui.mount as any)(PANE(surface)) }
+}
+const right = async (ui: any) => { for (const i of [0, 1, 2]) if (await ui.find({ key: `antwort:${i}`, text: /Richtig/ })) return ui.press({ key: `antwort:${i}` }) }
+const cardsIn = (h: any, key = 'karten:/p') => (h.kept.get(key)?.value as any)?.cards as any[]
+
+test('German names of passwords count as secrets, ordinary code does not', async ($, on) => {
+  const word = 'Sommer2024xyz'
+  for (const text of [`FTP_PASSWORT=${word}`, `DATABASE_KENNWORT: ${word}`, `DB_PASSWORD=${word}`, `dbPasswort = "${word}"`, `Datenbankpasswort: ${word}`, `Das Passwort ist ${word}`, `Passwort ${word}`, `Das Kennwort lautet: «${word}»`, `accessToken: '${word}'`]) expect([text, hasSecret(text)]).toEqual([text, true])
+  for (const text of ['type A = { accessToken: string; dbPassword?: string }', 'const accessToken = getAccessToken()', 'if (password.length>=8) return', 'Das Passwort ist vergessen worden', 'Ein Passwort braucht mindestens 8 Zeichen', 'const maxTokens = 60000000']) expect([text, hasSecret(text)]).toEqual([text, false])
+  const { h, ui } = await pane($, on, { messages: [...SESSION, { role: 'assistant', text: 'ok', toolUses: [{ tool_use_id: 'c', tool: 'Write', input: { file_path: '/p/docker-compose.yml', content: `environment:\n  FTP_PASSWORT=${word}` } }] }] })
+  await ui.press({ key: 'machen' })
+  await h.clock.advance(10)
+  expect(h.log.asked[0].prompt).toContain('liste.tsx')
+  expect(h.log.asked[0].prompt).not.toContain(word)
+})
+
+for (const how of ['schliessen', 'zurueck']) test(`a record survives the end by ${how}`, async ($, on) => {
+  const { h, ui } = await pane($, on)
+  await ui.press({ key: 'zu:lauf' })
+  await ui.resize({ columns: 40, rows: 11 })
+  await ui.key({ key: ' ' })
+  await ui.advance(900)
+  const line = async () => (await ui.find({ type: 'Text', text: /Punkte/, in: 'lauf' })).text as string
+  const score = Number(/^\d+/.exec(await line())![0])
+  expect(score > 0).toBe(true)
+  if (how === 'schliessen') {
+    await done($)
+    // Stored with the stop already, before any press.
+    expect(h.kept.get('rekord')?.value).toBe(score)
+  }
+  await ui.press({ key: how })
+  expect(h.kept.get('rekord')?.value).toBe(score)
+  await run($)
+  await ui.press({ key: 'zu:lauf' })
+  expect(await line()).toContain(`0 Punkte · Rekord ${score}`)
+})
+
+test('the run writes to the store when it stops, not with every point', async ($, on) => {
+  const { h, ui } = await pane($, on)
+  await ui.press({ key: 'zu:lauf' })
+  await ui.resize({ columns: 40, rows: 11 })
+  await ui.key({ key: ' ' })
+  await ui.advance(900)
+  expect(h.kept.has('rekord')).toBe(false)
+  await ui.setWindowFocused(false)
+  await ui.advance(120)
+  expect(h.kept.get('rekord')).toMatchObject({ version: 1 })
+})
+
+test('a worktree learns with the cards of its project', async ($, on) => {
+  const { h, ui } = await pane($, on, { store: deckOf(), root: '/p/.claude/worktrees/a' })
+  expect(await sees(ui, /^4 Karten zu diesem Projekt/)).toBe(true)
+  await ui.press({ key: 'zu:quiz' })
+  await right(ui)
+  expect([...h.kept.keys()]).toEqual(['karten:/p'])
+  expect(cardsIn(h).filter(c => c.box === 1).length).toBe(1)
+})
+
+test('decks left under worktrees move to the project once, with what was learned', async ($, on) => {
+  const old = deckIn(reply(5), 9)
+  old.cards[0] = { ...old.cards[0]!, box: 3, due: NOW + 9, isLearned: true }
+  const other = { cards: [], bugs: [] }
+  const { h, ui } = await pane($, on, { store: { ...deckOf(), 'karten:/p/.claude/worktrees/weg': old, 'karten:/q/.claude/worktrees/b': other } })
+  expect(await sees(ui, /^5 Karten zu diesem Projekt/)).toBe(true)
+  expect([...h.kept.keys()]).toEqual(['karten:/p', 'karten:/q/.claude/worktrees/b'])
+  expect(cardsIn(h)[0]).toMatchObject({ box: 3, isLearned: true })
+  const deck = deckIn(reply(), 1)
+  expect(join({ cards: [old.cards[0]!], bugs: [] }, deck).cards[0]!.box).toBe(3)
+})
+
+test('a move that cannot be written keeps the old deck', async ($, on) => {
+  const { h } = await pane($, on, { store: { 'karten:/p/.claude/worktrees/a': deckIn(reply(), 1) }, busyStore: 5 })
+  expect(h.kept.has('karten:/p/.claude/worktrees/a')).toBe(true)
+  await run($)
+  expect([h.kept.has('karten:/p/.claude/worktrees/a'), cardsIn(h).length]).toEqual([false, 4])
+})
+
+test('the row comes back after a question in the same turn, and only in a turn', async ($, on) => {
+  const h = host(on)
+  await start($)
+  const ui = await $.ui.mount(ROW('desktop'))
+  await $.turn.start({ text: 'x', turnId: 't' } as any)
+  await h.clock.advance(10_000)
+  await $.session.state({ status: 'waiting', waitingFor: 'permission prompt' } as any)
+  await h.clock.advance(60_000)
+  expect(await has(ui, 'oeffnen')).toBe(false)
+  await $.session.state({ status: 'busy' } as any)
+  await h.clock.advance(31_000)
+  expect(await has(ui, 'oeffnen')).toBe(true)
+  await done($)
+  await $.session.state({ status: 'busy' } as any)
+  await h.clock.advance(60_000)
+  expect(await has(ui, 'oeffnen')).toBe(false)
+})
+
+test('the pane says so when Claude works again, and the game waits on', async ($, on) => {
+  const { ui } = await pane($, on, { store: deckOf() })
+  await ui.press({ key: 'zu:quiz' })
+  await $.turn.start({ text: 'x', turnId: 't' } as any)
+  await $.session.state({ status: 'waiting', waitingFor: 'permission prompt' } as any)
+  await $.session.state({ status: 'busy' } as any)
+  expect([await sees(ui, /Claude arbeitet wieder/), await sees(ui, /Claude braucht dich/), await has(ui, 'antwort:0')]).toEqual([true, false, false])
+  await done($)
+  // A background agent keeps the session busy: Claude is done all the same.
+  await $.session.state({ status: 'busy' } as any)
+  expect(await sees(ui, /Claude ist fertig/)).toBe(true)
+  await $.turn.start({ text: 'y', turnId: 't2' } as any)
+  expect(await sees(ui, /Claude arbeitet wieder/)).toBe(true)
+  await ui.press({ key: 'weiterspielen' })
+  expect(await has(ui, 'antwort:0')).toBe(true)
+})
+
+for (const surface of ['desktop', 'terminal'] as const) test(`when every card rests the quiz says so, on ${surface}`, async ($, on) => {
+  const { h, ui } = await pane($, on, { store: deckOf(3) }, surface)
+  await ui.press({ key: 'zu:quiz' })
+  for (let i = 0; i < 3; i++) { expect(await sees(ui, /Ruht noch/)).toBe(false); await right(ui); await ui.press({ key: 'weiter' }) }
+  expect([await sees(ui, /Alles geübt/), await sees(ui, /Die nächste Karte wartet in 3 Minuten/), await has(ui, 'antwort:0'), await has(ui, 'zu:lauf')]).toEqual([true, true, false, true])
+  const before = JSON.stringify(cardsIn(h))
+  await ui.press({ key: 'trotzdem' })
+  // Practice goes on without the page coming back after each card.
+  for (let i = 0; i < 2; i++) { expect(await sees(ui, /Ruht noch.*in 3 Minuten/)).toBe(true); await right(ui); await ui.press({ key: 'weiter' }) }
+  expect([JSON.stringify(cardsIn(h)) === before, await has(ui, 'antwort:0')]).toEqual([true, true])
+  await h.clock.advance(4 * MIN)
+  for (let i = 0; i < 4 && !(await sees(ui, /Alles geübt/)); i++) { await right(ui); await ui.press({ key: 'weiter' }) }
+  expect(await sees(ui, /Die nächste Karte wartet in einem Tag/)).toBe(true)
+})
+
+test('one bug that is solved does not come straight back', async ($, on) => {
+  const { h, ui } = await pane($, on, { store: deckOf() })
+  await ui.press({ key: 'zu:fehler' })
+  await ui.press({ key: 'fang:2' })
+  await ui.press({ key: 'weiter' })
+  expect([await sees(ui, /Der nächste Fehler wartet in 3 Minuten/), await has(ui, 'fang:0')]).toEqual([true, false])
+  await h.clock.advance(4 * MIN)
+  await run($)
+  expect(await sees(ui, /Es wartet wieder etwas/)).toBe(true)
+  await ui.press({ key: 'weiter' })
+  expect(await has(ui, 'fang:0')).toBe(true)
+  expect([1000, 59 * MIN, 61 * MIN, 24 * 60 * MIN, 21 * 24 * 60 * MIN].map(inTime)).toEqual(['einer Minute', '59 Minuten', '2 Stunden', 'einem Tag', '21 Tagen'])
+})
+
+test('a bad card goes, can come back, and is not made again', async ($, on) => {
+  const { h, ui } = await pane($, on, { store: deckOf(), reply: reply(6) })
+  await ui.press({ key: 'zu:quiz' })
+  expect(await has(ui, 'entfernen')).toBe(false)
+  await right(ui)
+  const first = cardsIn(h).find(c => c.box === 1)
+  await ui.press({ key: 'entfernen' })
+  expect([cardsIn(h).some(c => c.id === first.id), await sees(ui, /^Entfernt: «Begriff \d»$/), await has(ui, 'antwort:0')]).toEqual([false, true, true])
+  await ui.press({ key: 'rueckgaengig' })
+  expect([cardsIn(h).find(c => c.id === first.id), h.kept.get('weg:/p')!.value, await has(ui, 'rueckgaengig')]).toEqual([first, [], false])
+  await ui.press({ key: 'zurueck' })
+  await ui.press({ key: 'zu:karten' })
+  await ui.press({ key: 'umdrehen' })
+  const all = cardsIn(h).map(c => c.term)
+  await ui.press({ key: 'entfernen' })
+  const lost = all.find(t => !cardsIn(h).some(c => c.term === t))!
+  await ui.press({ key: 'zurueck' })
+  expect(await has(ui, 'rueckgaengig')).toBe(false)
+  await ui.press({ key: 'machen' })
+  await h.clock.advance(10)
+  expect(h.log.asked[0].prompt).toContain(`Removed by the person, do not make again: ${lost.toLowerCase()}`)
+  expect([cardsIn(h).length, cardsIn(h).some(c => c.term === lost)]).toEqual([5, false])
+})
+
+test('the last bug removed leads back to the start, where it can be brought back', async ($, on) => {
+  const { h, ui } = await pane($, on, { store: deckOf() })
+  await ui.press({ key: 'zu:fehler' })
+  await ui.press({ key: 'fang:2' })
+  await ui.press({ key: 'entfernen' })
+  expect([await has(ui, 'zu:quiz'), await has(ui, 'zu:fehler')]).toEqual([true, false])
+  await done($)
+  expect(await sees(ui, /Claude ist fertig/)).toBe(false)
+  await ui.press({ key: 'rueckgaengig' })
+  expect([await has(ui, 'zu:fehler'), (h.kept.get('karten:/p')!.value as any).bugs.length]).toEqual([true, 1])
+})
+
+test('a question about a card goes behind the draft and is not sent', async ($, on) => {
+  const { h, ui } = await pane($, on, { store: deckOf(1), box: 'Mein Entwurf' })
+  await ui.press({ key: 'zu:quiz' })
+  expect(await has(ui, 'fragen')).toBe(false)
+  await right(ui)
+  await ui.press({ key: 'fragen' })
+  expect(h.log.box).toBe('Mein Entwurf\n\nErklär mir «Begriff 0» an unserem Code hier. Stimmt diese Antwort: «Richtig 0»?')
+  h.log.box = ''
+  await ui.press({ key: 'zurueck' })
+  await ui.press({ key: 'zu:fehler' })
+  await ui.press({ key: 'fang:2' })
+  await ui.press({ key: 'fragen' })
+  expect(h.log.box.startsWith('Erklär mir')).toBe(true)
+  expect(h.log.box).toContain('s += n')
+})
+
+test('a prompt box that takes nothing is told', async ($, on) => {
+  const { h, ui } = await pane($, on, { store: deckOf(1), isFull: true })
+  await ui.press({ key: 'zu:karten' })
+  await ui.press({ key: 'umdrehen' })
+  await ui.press({ key: 'fragen' })
+  expect([h.log.filled.length, h.log.toasts]).toEqual([0, ['Das Eingabefeld liess sich nicht füllen.']])
+})
+
+test('the row makes way for a loud one and for a higher one', async ($, on) => {
+  const h = host(on)
+  await start($)
+  // The kit stacks the band as the app does, so these are rows as other mods are handed them.
+  const drawn = async () => {
+    await (await $.ui.mount(ROW('desktop'))).unmount()
+    return h.log.rows
+  }
+  await $.turn.start({ text: 'x', turnId: 't' } as any)
+  await h.clock.advance(31_000)
+  // The kit's own row stands in for another mod: with a loud box, as really drawn, it takes the place alone.
+  h.log.isLoud = true
+  const [loud, ...others] = await drawn()
+  expect([loud.plugin, others]).toEqual(['test', []])
+  h.log.isLoud = false
+  const own = (await drawn()).find(r => r.plugin === 'karteikarten')
+  expect(JSON.stringify(own.tree)).toContain('Lust auf eine Karte')
+  const quiet = (plugin: string) => ({ plugin, tree: { type: 'Text', props: {}, children: [plugin] } })
+  const seen = async (...rows: any[]) => {
+    await (await ($.ui.mount as any)({ ...ROW('desktop'), component: 'AbovePromptList', props: { ...ROW('desktop').props, rows } })).unmount()
+    return h.log.rows.map(r => r.plugin)
+  }
+  expect(await seen(own, quiet('logbuch'), quiet('fremd'))).toEqual(['karteikarten', 'logbuch', 'fremd'])
+  expect(await seen(own, quiet('leuchtturm'))).toEqual(['leuchtturm'])
+  expect(await seen(own, quiet('krabbenkasse'))).toEqual(['karteikarten', 'krabbenkasse'])
+  expect(await seen(own, loud)).toEqual(['test'])
+  expect(await seen(own, quiet('krabbentresor'))).toEqual(['krabbentresor'])
+})
+
+test('with a card to bring back, what else there is to say is still said', async ($, on) => {
+  const { h, ui } = await pane($, on, { store: deckOf(), reply: null })
+  await ui.press({ key: 'zu:fehler' })
+  await ui.press({ key: 'fang:2' })
+  await ui.press({ key: 'entfernen' })
+  await ui.press({ key: 'machen' })
+  await h.clock.advance(10)
+  expect([await sees(ui, /Haiku hat nicht geantwortet/), await has(ui, 'rueckgaengig')]).toEqual([true, true])
+  h.block(5)
+  await ui.press({ key: 'rueckgaengig' })
+  expect([await sees(ui, /Das liess sich nicht speichern/), await has(ui, 'rueckgaengig')]).toEqual([true, true])
+  await ui.press({ key: 'rueckgaengig' })
+  expect([await sees(ui, /Wieder dabei/), await has(ui, 'zu:fehler')]).toEqual([true, true])
+})
+
+test('a German password name with an ending counts as a secret too', () => {
+  for (const text of ['FTP_PASSWORT_PROD=Sommer2024xyz', 'DB_KENNWORT_2: Sommer2024xyz', 'passwort-neu = "Sommer-Regen"']) expect([text, hasSecret(text)]).toEqual([text, true])
+  for (const text of ['password_field = PasswordInput()', 'passwort_laenge = 12', 'const token_count = 60000000']) expect([text, hasSecret(text)]).toEqual([text, false])
+})
+
+test('a move into a full deck costs no learned card', async ($, on) => {
+  const base = deckIn(reply(1), 1).cards[0]!
+  const many = (n: number, name: string, box: (i: number) => number) => ({ cards: Array.from({ length: n }, (_, i) => ({ ...base, id: `${name}${i}`, term: `${name} ${i}`, box: box(i), isLearned: box(i) >= 2 })), bugs: [] })
+  const { h } = await pane($, on, { store: { 'karten:/p': many(60, 'hier', i => (i < 30 ? 4 : 0)), 'karten:/p/.claude/worktrees/a': many(30, 'dort', i => (i < 5 ? 3 : 0)) } })
+  const cards = cardsIn(h)
+  expect([cards.length, cards.filter(c => c.isLearned).length, cards.filter(c => c.term.startsWith('dort')).length]).toEqual([60, 35, 5])
 })

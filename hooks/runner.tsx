@@ -4,7 +4,7 @@ import { begin, halt, HIGH, hop, paint, runsOf, scoreOf, step } from './run'
 import type { Run } from './run'
 
 export type RunnerProps = { isPaused: boolean; best: number; shell: string; shade: string; seed: number; isTerminal: boolean }
-type Game = { run: Run; props: RunnerProps; stop?: (() => void) | undefined; deaf?: (() => void) | undefined; isFocused: boolean }
+type Game = { run: Run; props: RunnerProps; stop?: (() => void) | undefined; deaf?: (() => void) | undefined; isFocused: boolean; told: number }
 
 const TICK_MS = 60
 const games = new WeakMap<object, Game>()
@@ -16,7 +16,7 @@ const Runner: ClientModule<RunnerProps, number> = (props, surface) => {
   const { Box, Text } = surface.elements
   // No size before the first layout.
   const wide = Math.max(24, Math.min(72, surface.columns || 40))
-  const game: Game = games.get(surface) ?? { run: begin(wide, props.seed), props, isFocused: true }
+  const game: Game = games.get(surface) ?? { run: begin(wide, props.seed), props, isFocused: true, told: 0 }
   const isFirst = !games.has(surface)
   games.set(surface, game)
   game.props = props
@@ -32,8 +32,14 @@ const Runner: ClientModule<RunnerProps, number> = (props, surface) => {
     // With nobody looking the run stops where it is.
     if (!game.isFocused || game.props.isPaused) game.run = halt(game.run)
     else game.run = step(game.run)
-    if (game.run.phase !== 'laeuft') rest()
-    if (game.run.phase === 'vorbei') surface.post({ score: scoreOf(game.run) })
+    const isOver = game.run.phase !== 'laeuft'
+    if (isOver) rest()
+    // Told while it runs: the pane may stop or leave without another tick. Only the end is stored.
+    const score = scoreOf(game.run)
+    if (score > game.props.best && (isOver || score > game.told)) {
+      game.told = Math.max(game.told, score)
+      surface.post({ score, isOver })
+    }
     redraw()
   }
   const press = () => {
